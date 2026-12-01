@@ -23,3 +23,15 @@ variable "my_ip_cidr" {
   description = "Your public IP in CIDR form; the only address allowed to view the web page"
   type        = string
 }
+
+variable "enable_k8s" {
+  description = "Build the single-node Kubernetes (k3s) lab server. Off by default to save credits."
+  type        = bool
+  default     = false
+}
+
+variable "k8s_instance_type" {
+  description = "Size of the Kubernetes server. m7i-flex.large (2 vCPU, 8 GB) is the largest Free plan size."
+  type        = string
+  default     = "m7i-flex.large"
+}

@@ -1,0 +1,63 @@
+# A tiny app on Kubernetes: Deployment (runs the pods), Service (stable address), Ingress (the front door).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello
+  namespace: lab
+spec:
+  replicas: 2                      # always keep 2 copies running
+  selector:
+    matchLabels: { app: hello }
+  template:
+    metadata:
+      labels: { app: hello }
+    spec:
+      securityContext:
+        runAsNonRoot: true         # same rule as your Docker image: never root
+      containers:
+        - name: web
+          image: nginxinc/nginx-unprivileged:stable-alpine
+          ports:
+            - containerPort: 8080
+          resources:               # a fair share: what it's guaranteed, and the most it can use
+            requests: { cpu: 50m, memory: 32Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          readinessProbe:          # "ready for traffic?" If not, no requests are sent to it
+            httpGet: { path: /, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:           # "still alive?" If not, Kubernetes restarts it
+            httpGet: { path: /, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello
+  namespace: lab
+spec:
+  selector: { app: hello }
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hello
+  namespace: lab
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: hello
+                port: { number: 80 }
