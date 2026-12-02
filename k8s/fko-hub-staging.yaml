@@ -1,0 +1,162 @@
+# FKO Hub STAGING on Kubernetes (k3s on AWS). Production stays on Hostinger.
+# Secrets are NOT in this file: they are created on the server (see docs/PLATFORM.md):
+#   fko-db     -> DB_PASSWORD, MYSQL_ROOT_PASSWORD (random, generated on the server)
+#   ghcr-pull  -> read-only token to pull the private image from GitHub's registry
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fko-staging
+---
+# ---------- MySQL: the hub's database ----------
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: fko-staging
+spec:
+  selector: { app: mysql }
+  ports:
+    - port: 3306
+---
+apiVersion: apps/v1
+kind: StatefulSet              # StatefulSet = for apps with data: stable name + its own disk
+metadata:
+  name: mysql
+  namespace: fko-staging
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels: { app: mysql }
+  template:
+    metadata:
+      labels: { app: mysql }
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          env:
+            - { name: MYSQL_DATABASE, value: fkohub }
+            - { name: MYSQL_USER, value: fkohub }
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: fko-db, key: DB_PASSWORD } }
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: fko-db, key: MYSQL_ROOT_PASSWORD } }
+          ports:
+            - containerPort: 3306
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits:   { cpu: "1",  memory: 1Gi }
+          readinessProbe:        # ready once MySQL accepts connections
+            tcpSocket: { port: 3306 }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: 3306 }
+            initialDelaySeconds: 60
+            periodSeconds: 15
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/mysql }
+  volumeClaimTemplates:          # its own persistent disk, survives pod restarts
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 2Gi }
+---
+# ---------- FKO Hub ----------
+apiVersion: v1
+kind: PersistentVolumeClaim      # disk for chat attachments (/data/uploads)
+metadata:
+  name: hub-uploads
+  namespace: fko-staging
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 1Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fko-hub
+  namespace: fko-staging
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate               # one disk can attach to one pod at a time, so stop old before starting new
+  selector:
+    matchLabels: { app: fko-hub }
+  template:
+    metadata:
+      labels: { app: fko-hub }
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000          # the image's "node" user
+        runAsGroup: 1000
+        fsGroup: 1000            # lets that user write to the uploads disk
+      containers:
+        - name: hub
+          # Pinned to the exact commit CI built and scanned, not a moving tag
+          image: ghcr.io/fko-solutions-llc/fko-hub:4b83584896eb39ab87fbfd63ba3cac3363947ea6
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: HUB_STORE, value: mysql }
+            - { name: DB_HOST, value: mysql }
+            - { name: DB_PORT, value: "3306" }
+            - { name: DB_USER, value: fkohub }
+            - { name: DB_NAME, value: fkohub }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: fko-db, key: DB_PASSWORD } }
+            - { name: DB_AUTO_MIGRATE, value: "true" }   # creates the tables on first start
+            # PUBLIC_BASE_URL + NODE_ENV=production are added with HTTPS (Step 6)
+          ports:
+            - containerPort: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits:   { cpu: 500m, memory: 512Mi }
+          readinessProbe:        # only send traffic when /health answers
+            httpGet: { path: /health, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:         # restart it if /health stops answering
+            httpGet: { path: /health, port: 3000 }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          volumeMounts:
+            - { name: uploads, mountPath: /data }
+      volumes:
+        - name: uploads
+          persistentVolumeClaim: { claimName: hub-uploads }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fko-hub
+  namespace: fko-staging
+spec:
+  selector: { app: fko-hub }
+  ports:
+    - port: 80
+      targetPort: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fko-hub
+  namespace: fko-staging
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fko-hub
+                port: { number: 80 }
