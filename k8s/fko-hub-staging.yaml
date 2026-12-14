@@ -112,7 +112,11 @@ spec:
             - name: DB_PASSWORD
               valueFrom: { secretKeyRef: { name: fko-db, key: DB_PASSWORD } }
             - { name: DB_AUTO_MIGRATE, value: "true" }   # creates the tables on first start
-            # PUBLIC_BASE_URL + NODE_ENV=production are added with HTTPS (Step 6)
+            # Staging is reached through the SSM tunnel on your PC (localhost:8080), so links the hub
+            # builds (portal setup, OAuth metadata, file links) must use that address, not the pod port 3000.
+            - { name: PUBLIC_BASE_URL, value: "http://localhost:8080" }
+            # Turns on the owner-only Restore drill page (/admin/restore). The hub refuses it in production.
+            - { name: HUB_ALLOW_RESTORE, value: "true" }
           ports:
             - containerPort: 3000
           securityContext:
